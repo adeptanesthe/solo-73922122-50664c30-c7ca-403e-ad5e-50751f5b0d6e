@@ -51,7 +51,26 @@ app = FastAPI(
         "3. 再次调用同一期同值 → 原回执；把 nav 改成 112 → 409 退回\n"
         "4. `POST /api/redemptions`：`{\"batch_id\":\"DEMO-B1\",\"shares\":40,\"exit_nav\":115}`\n"
         "   → 累计费 80 分、费前损益 600 分、扣费损益 520 分、剩余 60 份\n"
-        "5. `GET /api/summary` 查看扣费前后对比与费账勾稽（差额应为 0）。\n"
+        "5. `GET /api/summary` 查看扣费前后对比与费账勾稽（差额应为 0）。\n\n"
+        "### /docs 指定动线：晚申购 → 多期无费 → 部分赎回 → 再结一期\n"
+        "（完整命令行等价脚本 `scripts/demo_late_chain.sh`，断言核验 "
+        "`scripts/late_chain_check.py`，分步说明见 `DEMO.md`「晚申购动线」）\n"
+        "1. `POST /api/subscriptions`：`{\"batch_id\":\"LATE-EARLY\",\"shares\":50,\"nav\":100}`\n"
+        "2. 先结三个申购前期且全部无费：`LATE-P1 nav=96`、`LATE-P2 nav=98`、`LATE-P3 nav=99`\n"
+        "3. **晚申购**：`{\"batch_id\":\"LATE-B1\",\"shares\":100,\"nav\":100}`"
+        "（申购前的期不计入该批）\n"
+        "4. 申购后再结两期无费：`LATE-P4 nav=99`、`LATE-P5 nav=100`\n"
+        "5. 重报 `LATE-P3 nav=99` 取原回执（头 `X-Idempotent-Replay: true`）；"
+        "改报 `nav=100` → 409\n"
+        "6. **多期无费后部分赎回**：`{\"batch_id\":\"LATE-B1\",\"shares\":40,\"exit_nav\":105}`"
+        " → `periods_scanned=2`、`fee_period_count=0`、累计费 0、扣费损益 200、余 60\n"
+        "7. **再结一期** `LATE-P6 nav=105`：水位 100 聚合仅剩 50+60=110 份，"
+        "差额 5 → 每份费 1 → **本期总费 110**（退出的 40 份不参与；误计会是 150）\n"
+        "8. 可再赎回剩余 60 份 @105：扫描 3 期、仅 P6 触发，累计费 60、扣费损益 240\n"
+        "9. `GET /api/summary`：`reconciled=true`、`reconciliation_diff=0`；"
+        "行级复杂度实测见 `COMPLEXITY_OUTPUT.txt`。\n\n"
+        "> 固定批次号在同一账本重复执行会 409/取原回执；反复演示请改用时间戳批次号"
+        "（脚本自动处理）或全新 SQLite 卷。"
     ),
     lifespan=lifespan,
     docs_url="/docs",
@@ -105,6 +124,10 @@ _SUB_EXAMPLES = {
         "summary": "演示：低位 1.00 元/份 申购 100 份",
         "value": {"batch_id": "DEMO-B1", "shares": 100, "nav": 100},
     },
+    "late_subscribe": {
+        "summary": "指定动线：晚申购 LATE-B1 100 份 @1.00（前 3 期已结且无费）",
+        "value": {"batch_id": "LATE-B1", "shares": 100, "nav": 100},
+    },
     "auto_batch_id": {
         "summary": "不填批次号，由台账生成 B-000001",
         "value": {"shares": 20, "nav": 98},
@@ -120,12 +143,24 @@ _SETTLE_EXAMPLES = {
         "summary": "净值未超过任何水位：零费，期号仍入账",
         "value": {"period": "DEMO-P0", "nav": 95},
     },
+    "late_flat_p5": {
+        "summary": "指定动线：晚申购后平盘期 P5 nav=100（等于水位，仍零费）",
+        "value": {"period": "LATE-P5", "nav": 100},
+    },
+    "late_final_p6": {
+        "summary": "指定动线：部分赎回后再结一期 P6 nav=105（仅余 110 份计费，总费 110）",
+        "value": {"period": "LATE-P6", "nav": 105},
+    },
 }
 
 _REDEEM_EXAMPLES = {
     "partial_redeem": {
         "summary": "演示：对 DEMO-B1 部分赎回 40 份，退出净值 1.15 元（115 分）",
         "value": {"batch_id": "DEMO-B1", "shares": 40, "exit_nav": 115},
+    },
+    "late_partial": {
+        "summary": "指定动线：多期无费后对 LATE-B1 部分赎回 40 份 @1.05（累计费 0、损益 200）",
+        "value": {"batch_id": "LATE-B1", "shares": 40, "exit_nav": 105},
     },
     "over_reject": {
         "summary": "超出余量：整笔退回（409），账目不变",

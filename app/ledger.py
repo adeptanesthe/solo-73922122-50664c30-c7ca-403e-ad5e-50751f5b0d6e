@@ -15,6 +15,25 @@ events.seq 是全局入账序号。申购 / 结费 / 赎回都先落 events，�
 nav > hwm 时：按该水位聚合份额计算总额费，删除旧水位行，把全部被跨越水位
 合并抬升到 nav 行。结费读写的水位账目数 = 不同水位值的数量，与每个水位下
 的批次数无关。
+
+行级复杂度约束（实测口径，见 scripts/complexity_check.py）
+---------------------------------------------------------
+结费事务**不逐批改写 batches 行**：批次表只在申购时插入一行（hwm 记申购
+净值），结费不再 UPDATE batches.hwm。批次的「当前水位」不是落库的冗余列，
+而是由 periods 入账日志经 `_replay_batch_fee` 按 seq 线性推演得到（赎回与
+台账查询都以重放结果为准）。因此固定各水位份额总量、把同一水位拆成更多批次
+时，结费事务在 SQLite 层面读写的记录行数（events/periods/period_levels/
+water_levels 各一行或每个被跨越水位一行）保持不变；`conn.total_changes`
+增量与游标读取行数都不随批次数增长。旧卷中由历史版本同步过的 batches.hwm
+可能停留在旧值，赎回一律以期日志重放为准，旧 SQLite 卷无需迁移即可继续记账。
+
+赎回扫描
+--------
+赎回出回执时执行**一条** seq 区间索引查询（`idx_periods_seq`）取回该批
+`sub_seq < period.seq < redeem_seq` 的全部已结期并按序重放：即使其中多数
+期没有触发费（净值未超当时水位），SQLite 扫过的记录数仍等于已结期数 P，
+工作量 O(P) 线性；回执 `periods_scanned` 即该计数，`fee_period_count` 才是
+实际触发费的期数。
 """
 
 from __future__ import annotations
@@ -191,8 +210,10 @@ def settle(conn, period: int | str, nav: int) -> tuple[dict[str, Any], bool]:
             """,
             (nav, crossed_shares_sum),
         )
-        # 批次水位同步：一条集合式 UPDATE，语句数与批数无关。
-        conn.execute("UPDATE batches SET hwm = ? WHERE hwm < ?", (nav, nav))
+        # 刻意不做 `UPDATE batches SET hwm=...`：批次当前水位由 periods 日志
+        # 重放得到（见 _replay_batch_fee / redeem）。若在此逐批（或集合式）
+        # 改写 batches.hwm，同一水位挂 k 个批次就会物理写 k 行，结费行读写量
+        # 随批次数线性增长；去掉它后结费只动水位聚合账与期账，行数与 k 无关。
 
     receipt: dict[str, Any] = {
         "receipt_type": "period_settlement",
@@ -342,10 +363,9 @@ def redeem(conn, batch_id: str, shares: int, exit_nav: int) -> dict[str, Any]:
     cum_fps, period_breakdown, hwm_replayed, periods_scanned = _replay_batch_fee(
         conn, batch, before_seq=seq
     )
-    current_hwm = int(batch["hwm"])  # 结费时集合式同步，应与重放结果一致
-    if hwm_replayed != current_hwm:
-        # 防御性对齐：若历史数据不一致，以重放轨迹为准并修正批次水位。
-        current_hwm = hwm_replayed
+    # 批次当前水位以期日志重放轨迹为准：结费不再回写 batches.hwm（避免结费
+    # 逐批改行），旧卷里 batches.hwm 可能是历史同步值，同样以重放结果为准。
+    current_hwm = hwm_replayed
 
     cumulative_fee = Fraction(shares, 1) * cum_fps
     gross_pnl = Fraction(shares * (exit_nav - int(batch["sub_nav"])), 1)

@@ -1,0 +1,98 @@
+==============================================================================
+ 复杂度行级实测：结费行量与同水位批数无关 / 赎回扫描随已结期数线性
+ 计数口径：total_changes 增量 = SQLite 改写表行数；游标 fetch 行数 = 读取记录数
+==============================================================================
+
+[A] 结费行读写量 vs 同水位批数（固定总份额 2400 @ hwm=100，本期 nav=101）
+    k shares/k write_rows read_rows batches_upd_rows ledger_stmts
+  PASS  k=1 首次结费非重放
+  PASS  k=1 总费 = 2400×1/5 = 480
+  PASS  k=1 仅 1 个水位账户被读/跨越
+    1     2400          5         1                0            7
+  PASS  k=2 首次结费非重放
+  PASS  k=2 总费 = 2400×1/5 = 480
+  PASS  k=2 仅 1 个水位账户被读/跨越
+    2     1200          5         1                0            7
+  PASS  k=3 首次结费非重放
+  PASS  k=3 总费 = 2400×1/5 = 480
+  PASS  k=3 仅 1 个水位账户被读/跨越
+    3      800          5         1                0            7
+  PASS  k=4 首次结费非重放
+  PASS  k=4 总费 = 2400×1/5 = 480
+  PASS  k=4 仅 1 个水位账户被读/跨越
+    4      600          5         1                0            7
+  PASS  k=6 首次结费非重放
+  PASS  k=6 总费 = 2400×1/5 = 480
+  PASS  k=6 仅 1 个水位账户被读/跨越
+    6      400          5         1                0            7
+  PASS  k=8 首次结费非重放
+  PASS  k=8 总费 = 2400×1/5 = 480
+  PASS  k=8 仅 1 个水位账户被读/跨越
+    8      300          5         1                0            7
+  PASS  k=12 首次结费非重放
+  PASS  k=12 总费 = 2400×1/5 = 480
+  PASS  k=12 仅 1 个水位账户被读/跨越
+   12      200          5         1                0            7
+  PASS  k=16 首次结费非重放
+  PASS  k=16 总费 = 2400×1/5 = 480
+  PASS  k=16 仅 1 个水位账户被读/跨越
+   16      150          5         1                0            7
+  PASS  k=24 首次结费非重放
+  PASS  k=24 总费 = 2400×1/5 = 480
+  PASS  k=24 仅 1 个水位账户被读/跨越
+   24      100          5         1                0            7
+  PASS  k=48 首次结费非重放
+  PASS  k=48 总费 = 2400×1/5 = 480
+  PASS  k=48 仅 1 个水位账户被读/跨越
+   48       50          5         1                0            7
+  PASS  结费事务实际改写行数恒定为 5（events/water DELETE/water UPSERT/periods/period_levels 各 1 行），不随 k 增长
+  PASS  结费游标实际读取行数恒定为 1（water_levels 一个账户行；期号查重为空）
+  PASS  结费路径完全不写 batches 表（消除 k 行批次水位回写开销）
+  PASS  结费业务语句条数恒定为 7（期号查重 SELECT + event INSERT + 水位 SELECT + DELETE + UPSERT + periods INSERT + period_levels INSERT；单跨越水位各一条）
+  PASS  对照：保留逐批/集合回写 batches 时写行数 = 5+k = 21（工具可检出线性项）
+
+[B] 赎回重放扫描量 vs 已结期数 P（固定实际计费期 F=3，其余期平盘不触发）
+     P  scanned fetched_by_replay fee_periods       ms  cum_fee(10份)
+  PASS  P=10 回执 periods_scanned == P
+  PASS  P=10 重放查询实际取回（SQLite 扫过并交付）记录数 == P
+  PASS  P=10 实际触发费期数恒为 F=3
+  PASS  P=10 10 份累计费 = 10×3×1/5 = 6
+  PASS  P=10 赎回直接记账耗时 0.8ms < 2000ms
+    10       10                10           3     0.76             6
+  PASS  P=25 回执 periods_scanned == P
+  PASS  P=25 重放查询实际取回（SQLite 扫过并交付）记录数 == P
+  PASS  P=25 实际触发费期数恒为 F=3
+  PASS  P=25 10 份累计费 = 10×3×1/5 = 6
+  PASS  P=25 赎回直接记账耗时 0.9ms < 2000ms
+    25       25                25           3     0.88             6
+  PASS  P=50 回执 periods_scanned == P
+  PASS  P=50 重放查询实际取回（SQLite 扫过并交付）记录数 == P
+  PASS  P=50 实际触发费期数恒为 F=3
+  PASS  P=50 10 份累计费 = 10×3×1/5 = 6
+  PASS  P=50 赎回直接记账耗时 0.9ms < 2000ms
+    50       50                50           3     0.95             6
+  PASS  P=100 回执 periods_scanned == P
+  PASS  P=100 重放查询实际取回（SQLite 扫过并交付）记录数 == P
+  PASS  P=100 实际触发费期数恒为 F=3
+  PASS  P=100 10 份累计费 = 10×3×1/5 = 6
+  PASS  P=100 赎回直接记账耗时 1.2ms < 2000ms
+   100      100               100           3     1.19             6
+  PASS  P=200 回执 periods_scanned == P
+  PASS  P=200 重放查询实际取回（SQLite 扫过并交付）记录数 == P
+  PASS  P=200 实际触发费期数恒为 F=3
+  PASS  P=200 10 份累计费 = 10×3×1/5 = 6
+  PASS  P=200 赎回直接记账耗时 1.6ms < 2000ms
+   200      200               200           3     1.57             6
+  PASS  P=400 回执 periods_scanned == P
+  PASS  P=400 重放查询实际取回（SQLite 扫过并交付）记录数 == P
+  PASS  P=400 实际触发费期数恒为 F=3
+  PASS  P=400 10 份累计费 = 10×3×1/5 = 6
+  PASS  P=400 赎回直接记账耗时 2.6ms < 2000ms
+   400      400               400           3     2.58             6
+  PASS  扫描记录数/P 恒为 1：工作量随已结期数严格线性，与计费期数 F 无关
+  EQP: (4, 0, 0, 'SEARCH periods USING INDEX idx_periods_seq (seq>? AND seq<?)')
+  PASS  赎回重放走 idx_periods_seq 索引区间扫描（一条查询取回全部适用期）
+
+==============================================================================
+检查项 67 个，失败 0 个
+COMPLEXITY CHECK OK：两条行级复杂度约束均成立

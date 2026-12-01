@@ -1,0 +1,63 @@
+======================================================================
+ 旧 SQLite 卷兼容核验：旧版代码(git HEAD)建账 → 修复后代码继续记账
+ 时间: 2026-12-01T18:13:26Z
+======================================================================
+
+########## 阶段 1：用修复前旧代码创建旧卷 /tmp/oldvolume/ledger.db ##########
+OLD volume created at /tmp/oldvolume/ledger.db
+  batch {'batch_id': 'OLD-A', 'remaining_shares': 0, 'hwm': 120, 'sub_seq': 1}
+  batch {'batch_id': 'OLD-B', 'remaining_shares': 50, 'hwm': 120, 'sub_seq': 4}
+  water {'hwm': 120, 'shares': 50}
+  period {'period_no': 'OLD-P1', 'nav': 110, 'seq': 2}
+  period {'period_no': 'OLD-P2', 'nav': 120, 'seq': 5}
+  redemption {'redemption_id': 'R-000003', 'seq': 3, 'cum_fee_num': 80, 'cum_fee_den': 1}
+  redemption {'redemption_id': 'R-000006', 'seq': 6, 'cum_fee_num': 240, 'cum_fee_den': 1}
+OLD_CREATE_OK
+OLD_CREATE_EXIT:0
+
+########## 阶段 2：用修复后新代码打开同一旧卷继续记账与核验 ##########
+  PASS  新代码查询旧期回执 OLD-P1 与旧版首次回执逐字一致
+  PASS  新代码查询旧期回执 OLD-P2 与旧版首次回执逐字一致
+  PASS  新代码查询旧赎回回执（40 份）一致
+  PASS  新代码查询旧赎回回执（60 份）一致
+  PASS  OLD-P1 同值重报返回原回执且 replayed=True
+  PASS  OLD-P2 同值重报返回原回执
+  PASS  OLD-P2 改报 121 → 409 period_value_conflict（got 409/period_value_conflict）
+  PASS  旧卷上新增 NEW-P3 nav=125：OLD-B 50 份自水位 120 差额 5 → 总费 50
+  PASS  NEW-P3 明细来自旧水位账 120 聚合 50 份（旧卷账目可继续读写）
+  PASS  OLD-B 赎回扫描其入账后的 OLD-P2、NEW-P3 共 2 期且均触发
+  PASS  OLD-B 累计费 = 50×(4+1) = 250（旧版 P2 每份 4 + 新期 P3 每份 1）
+  PASS  OLD-B 费前损益 = 50×(125-100) = 1250
+  PASS  OLD-B 扣费损益 = 1250-250 = 1000
+  PASS  OLD-B 清批，赎回以期日志重放水位 125（不依赖陈旧 batches.hwm=120）
+  PASS  全部份额退出后水位账清空，got []
+  PASS  OLD-B 余量 0
+  PASS  升级后旧卷全局费账勾稽差额 0
+  PASS  旧卷计费合计 200+320+50=570，全部归属三笔赎回 80+240+250=570（got charged=570 attrib=570）
+
+NEW_CODE_ON_OLD_VOLUME_OK：旧卷可继续记账、旧回执可查、重报取原回执、勾稽为 0
+NEW_CONTINUE_EXIT:0
+
+########## 阶段 3：新代码 uvicorn(:8002) 以 HTTP 打开同一旧卷 ##########
+$ curl /healthz
+{"status":"ok","service":"batch-fee-ledger","db_path":"/tmp/oldvolume/ledger.db"}
+$ curl /api/periods
+            "period": "OLD-P1",
+            "nav": 110,
+                "numerator": 200,
+                    "nav": 110,
+                        "numerator": 2,
+                        "numerator": 200,
+            "period": "OLD-P2",
+            "nav": 120,
+                "numerator": 320,
+                    "nav": 120,
+                        "numerator": 4,
+                        "numerator": 200,
+$ POST /api/settlements OLD-P1 same value (headers)
+HTTP/1.1 200 OK
+x-idempotent-replay: true
+replay OK: OLD-P1 110 {'numerator': 200, 'denominator': 1}
+$ curl /api/redemptions
+[('R-000003', 'OLD-A', 40, 80), ('R-000006', 'OLD-A', 60, 240), ('R-000008', 'OLD-B', 50, 250)]
+BACKCOMPAT_HTTP_OK
